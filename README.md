@@ -7,7 +7,6 @@ A vendor neutral benchmark that runs a fixed computational task on any machine, 
 Speed benchmarks are everywhere. Honest energy comparisons are rare, because the numbers quoted in datasheets and whitepapers usually cover the chip alone and leave out cooling, control electronics, the classical host, and the repeated runs a probabilistic method needs before it converges. This project measures the whole thing, on the same task, on every machine, with the method published so anyone can repeat it.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![tests](https://github.com/tech4biz-yasha/energy-per-result/actions/workflows/tests.yml/badge.svg)](https://github.com/tech4biz-yasha/energy-per-result/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Status](https://img.shields.io/badge/status-v0.1%20simulator%20baseline-orange)
 
