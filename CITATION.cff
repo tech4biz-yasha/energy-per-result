@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this benchmark, please cite it as below."
+title: "energy-per-result: a vendor neutral joules per correct result benchmark for classical, GPU, FPGA and quantum machines"
+authors:
+  - family-names: Khandelwal
+    given-names: Yasha
+    orcid: "https://orcid.org/0009-0005-2166-4951"
+    email: yasha.khandelwal@tech4biz.io
+version: 0.1.0
+date-released: 2026-09-04
+license: Apache-2.0
+repository-code: "https://github.com/tech4biz-yasha/energy-per-result"
+keywords:
+  - energy efficiency
+  - benchmark
+  - quantum computing
+  - VQE
+  - power measurement
