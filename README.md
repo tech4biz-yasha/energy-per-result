@@ -355,21 +355,21 @@ The plan is one backend at a time, each with its own meter, each publishing its 
 ```mermaid
 gantt
     title Backend roadmap
-    dateFormat  YYYY-MM
+    dateFormat  YYYY-MM-DD
     axisFormat  %b %Y
     section Classical
-    Apple M1, powermetrics (done)          :done,    a1, 2026-09, 1w
-    NVIDIA RTX 4090, NVML (done)           :done,    a2, 2026-09, 1w
-    Linux CPU, RAPL                        :         a3, 2026-10, 2w
+    Apple M1 via powermetrics (done)       :done,   a1, 2026-09-01, 7d
+    NVIDIA RTX 4090 via NVML (done)        :done,   a2, 2026-09-04, 7d
+    Linux CPU via RAPL                     :         a3, 2026-10-01, 14d
     section Quantum
-    Aer simulator on GPU (cuQuantum)       :         q1, 2026-10, 2w
-    IBM Quantum, vendor figures flagged    :         q2, 2026-10, 3w
-    IonQ / Rigetti via Braket, flagged     :         q3, 2026-11, 3w
+    Aer on GPU with cuQuantum              :         q1, 2026-10-01, 14d
+    IBM Quantum (vendor figures flagged)   :         q2, 2026-10-15, 21d
+    IonQ and Rigetti via Braket (flagged)  :         q3, 2026-11-01, 21d
     section Edge
-    AMD Kria KR260, inline power analyser  :         e1, 2026-11, 4w
+    AMD Kria KR260 with inline analyser    :         e1, 2026-11-01, 28d
     section Tasks
-    Task 2: LLM inference, tokens per joule :        t2, 2026-11, 4w
-    Task 3: QAOA MaxCut, 8 to 16 nodes      :        t3, 2026-12, 4w
+    Task 2 LLM inference tokens per joule  :         t2, 2026-11-01, 28d
+    Task 3 QAOA MaxCut 8 to 16 nodes       :         t3, 2026-12-01, 28d
 ```
 
 Milestones the project is working toward:
