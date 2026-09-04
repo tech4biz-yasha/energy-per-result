@@ -8,7 +8,7 @@ Speed benchmarks are everywhere. Honest energy comparisons are rare, because the
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Status](https://img.shields.io/badge/status-v0.1%20simulator%20baseline-orange)
+![Status](https://img.shields.io/badge/status-v0.2%20laptop%20vs%20GPU-orange)
 
 ---
 
@@ -212,6 +212,15 @@ Shot accounting counts two measurement bases per energy evaluation (the Z basis 
 
 ## Results so far
 
+Same task, same tolerance, same code. Two machines so far.
+
+| Backend | Meter | What the meter sees | Runs | Correct | Median J / result | Median shots |
+|---|---|---|---:|---:|---:|---:|
+| Apple M1, Aer on CPU | macOS powermetrics | CPU + GPU + ANE package | 10 | 10 | **0.35** | 2.27 M |
+| NVIDIA RTX 4090, Aer on GPU | NVML | GPU board only | 10 | 10 | **14.8** | 2.20 M |
+
+The 4090 spends about 40 times the energy of the laptop to reach the same answer. That is not a surprise once you see why: a two qubit statevector cannot occupy a 450 W card, so the run pays the card's idle floor (about 20 W on this host) plus the launch overhead for every one of the roughly 200 circuit evaluations, and the answer arrives no faster. The two meters also see different things, which is covered in [What is inside the energy boundary](#what-is-inside-the-energy-boundary), so read the ratio as an honest first indication rather than a settled figure.
+
 ### Backend: Aer statevector simulator on Apple M1 (MacBook Pro 17,1)
 
 Meter: macOS `powermetrics`, combined CPU + GPU + ANE package power, 100 ms nominal interval. Ten runs, 4 September 2026.
@@ -236,13 +245,38 @@ Two things are already visible in ten runs:
 * **Restarts dominate the cost.** Run 7 needed four attempts and used roughly three times the energy of a single attempt run. On a real quantum processor, where each shot has a real price, this spread is the difference between a cheap answer and an expensive one.
 * **Shots scale with the tolerance, not with the problem size.** Over 2 million shots for a two qubit problem is entirely a consequence of asking for chemical accuracy from sampled expectation values. Any energy comparison that quotes a quantum result without stating its tolerance and shot count is not comparable to anything.
 
-The full rows are in [`results/results.csv`](results/results.csv).
+### Backend: Aer statevector simulator on NVIDIA RTX 4090 (rented pod, Ubuntu 22.04, CUDA 12.4)
+
+Meter: NVML board power via `nvidia-ml-py`, sampled every 20 ms. Host CPU is outside the container's view and is not included. Ten runs, 4 September 2026.
+
+| Run | Restarts | Shots | Seconds | Joules | Error (mHa) | Correct |
+|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 1 | 2,138,112 | 1.2 | 24.894 | 0.01 | yes |
+| 2 | 1 | 2,260,992 | 0.3 | 8.635 | 0.65 | yes |
+| 3 | 1 | 2,531,328 | 0.3 | 13.450 | 0.10 | yes |
+| 4 | 1 | 2,265,088 | 0.3 | 13.414 | 0.91 | yes |
+| 5 | 1 | 2,127,872 | 0.3 | 14.757 | 0.14 | yes |
+| 6 | 2 | 5,052,416 | 0.4 | 19.011 | 1.58 | yes |
+| 7 | 1 | 2,648,064 | 0.3 | 14.823 | 0.85 | yes |
+| 8 | 2 | 4,276,224 | 0.4 | 19.102 | 0.52 | yes |
+| 9 | 1 | 1,873,920 | 0.3 | 14.829 | 0.53 | yes |
+| 10 | 1 | 2,127,872 | 0.3 | 14.888 | 0.91 | yes |
+
+**Summary: 10 of 10 correct. Median 14.8 J per correct result (min 8.6, max 24.9). Median 2.20 million shots.**
+
+Run 1 in any fresh process is a warm up run: it includes CUDA context creation and kernel loading, and costs three to four times the wall time of the runs that follow. A separate single run earlier in the same session, also a first run, came in at 27.7 J and 1.3 s for the same reason. Both are kept in the CSV. From v0.3 onward the runner will execute and discard one warm up run before the metered set, so that this is handled by rule rather than by reading the table.
+
+The 4090 rows have 14 to 50 meter samples each against 3 on the laptop, so the GPU numbers are the better resolved of the two.
+
+The full rows are in [`results/results.csv`](results/results.csv). Rows where the meter recorded zero samples are kept but carry `joules = 0` and are excluded from every summary above.
 
 ---
 
 ## Run it yourself
 
-Requirements: macOS on Apple silicon (for the `powermetrics` meter), Python 3.10 or newer, and the ability to run `sudo`. Linux and NVIDIA meters are on the roadmap below.
+Requirements: Python 3.10 or newer, plus either macOS on Apple silicon (the `powermetrics` meter, needs `sudo`) or Linux with an NVIDIA GPU (the NVML meter). The runner picks the meter from the OS.
+
+**macOS, Apple silicon**
 
 ```bash
 git clone https://github.com/tech4biz-yasha/energy-per-result.git
@@ -254,6 +288,18 @@ pip install qiskit qiskit-aer scipy numpy
 sudo .venv/bin/python epr/run_h2.py 10
 sudo chown -R $(whoami) results
 ```
+
+**Linux with an NVIDIA GPU**
+
+```bash
+git clone https://github.com/tech4biz-yasha/energy-per-result.git
+cd energy-per-result
+python3 -m venv .venv && source .venv/bin/activate
+pip install "qiskit<2" qiskit-aer-gpu scipy numpy nvidia-ml-py   # aer-gpu 0.15 needs Qiskit 1.x
+python epr/run_h2.py 10 --device GPU
+```
+
+`--device CPU` on the same machine runs Aer on the host instead, still metered by NVML, which gives a useful "GPU present but idle" control row.
 
 Each run prints one line and appends one row:
 
@@ -277,9 +323,9 @@ flowchart TB
         L4["Memory, storage, display: not yet metered"]
     end
 
-    subgraph GPU["Cloud GPU backend (planned)"]
+    subgraph GPU["Cloud GPU backend"]
         direction LR
-        G1["GPU board power via NVML"] --- G2["Host CPU"] --- G3["PSU losses, cooling: estimated, flagged"]
+        G1["GPU board power via NVML"] --- G2["Host CPU: not visible inside the container, not metered"] --- G3["PSU losses, cooling: not metered"]
     end
 
     subgraph FPGA["FPGA board backend (planned)"]
@@ -294,7 +340,9 @@ flowchart TB
     end
 ```
 
-For the Apple silicon backend in v0.1, `powermetrics` reports CPU, GPU and neural engine package power. It does not include DRAM, SSD, display or the power supply's own losses. That makes the v0.1 laptop numbers a **lower bound**, and the README will say so until an inline wall power meter is added.
+For the Apple silicon backend, `powermetrics` reports CPU, GPU and neural engine package power. It does not include DRAM, SSD, display or the power supply's own losses. That makes the laptop numbers a **lower bound**, and the README will say so until an inline wall power meter is added.
+
+For the rented GPU backend, NVML reports the power drawn by the graphics card as a whole, including its memory and fans. It does not include the host CPU that runs Python and the optimiser, because a container on a shared host has no way to read it. That makes the GPU numbers a **lower bound too, with a different thing left out**. The laptop row is missing memory and PSU; the GPU row is missing the host. Until both are measured at the wall, the ratio between them is directional. The next GPU rows will come from a machine where RAPL is readable, so the host can be added back.
 
 For remote quantum processors the honest position is that the benchmark cannot measure them and will not pretend to. Their rows will carry the vendor's disclosed number, the date it was disclosed, and a flag. If a vendor discloses chip power but not cryostat or control power, that row will carry exactly the components disclosed and nothing filled in.
 
@@ -311,7 +359,7 @@ gantt
     axisFormat  %b %Y
     section Classical
     Apple M1, powermetrics (done)          :done,    a1, 2026-09, 1w
-    NVIDIA GPU, NVML                       :active,  a2, 2026-09, 3w
+    NVIDIA RTX 4090, NVML (done)           :done,    a2, 2026-09, 1w
     Linux CPU, RAPL                        :         a3, 2026-10, 2w
     section Quantum
     Aer simulator on GPU (cuQuantum)       :         q1, 2026-10, 2w
@@ -328,8 +376,8 @@ Milestones the project is working toward:
 
 | Milestone | Definition of done |
 |---|---|
-| v0.1 | H2 on the local simulator with a working meter. **This release.** |
-| v0.2 | Same task on an NVIDIA GPU with NVML metering. First cross machine comparison. |
+| v0.1 | H2 on the local simulator with a working meter. Done. |
+| v0.2 | Same task on an NVIDIA GPU with NVML metering. First cross machine comparison. **This release.** |
 | v0.3 | Same task submitted to a real QPU. First measured versus disclosed comparison. |
 | v0.4 | Second task (LLM inference). Meter and runner split into modules. |
 | v1.0 | Three tasks, four backends, a written specification, and at least one independent group reproducing a row. |
@@ -343,7 +391,9 @@ These are stated so nobody has to discover them.
 * **Meter resolution.** `powermetrics` delivers roughly three to four samples per second in practice regardless of the requested interval, so a 0.3 s task is integrated from three samples. Sub second tasks on fast machines need either a longer task or a faster meter. Task 2 is being chosen partly to run long enough that this stops mattering.
 * **Package power only.** The Apple silicon meter sees CPU, GPU and neural engine. Memory, storage and PSU losses are outside it. Laptop joules are a lower bound.
 * **Simulator shots are free.** On the simulator, a shot costs a few microseconds of CPU. On real hardware a shot costs real time on an expensive machine. Shot counts are reported precisely so that the same run can be re-costed against any hardware's per shot figure.
-* **One machine.** As of v0.1 there is exactly one backend and one host. Nothing here is a comparison yet. It is a baseline with the method on display.
+* **Two machines, two boundaries.** The laptop meter and the GPU meter leave out different components, so the 40x figure is a first indication, not a measurement of the whole machine on either side. Wall power on both is the fix.
+* **Ten runs per backend.** Enough to see the shape, not enough for tight error bars. Thirty or more per backend, with an idle baseline measured separately, is the target before any number is called final.
+* **Warm up.** The first run in a fresh process on the GPU carries CUDA startup. It is in the CSV and in the table above. From v0.3 it is discarded by rule before metering starts.
 * **Single parameter ansatz.** The H2 task uses the problem specific one parameter circuit. A hardware efficient ansatz with more parameters restarts far more often under shot noise and will be added as a variant, because the difference between the two is itself an energy result worth publishing.
 
 ---
