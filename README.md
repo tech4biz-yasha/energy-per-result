@@ -217,7 +217,7 @@ Same task, same tolerance, same code. Two machines so far.
 | Backend | Meter | What the meter sees | Runs | Correct | Median J / result | Median shots |
 |---|---|---|---:|---:|---:|---:|
 | Apple M1, Aer on CPU | macOS powermetrics | CPU + GPU + ANE package | 10 | 10 | **0.35** | 2.27 M |
-| NVIDIA RTX 4090, Aer on GPU | NVML | GPU board only | 10 | 10 | **14.8** | 2.20 M |
+| NVIDIA RTX 4090, Aer on GPU | NVML | GPU board only | 10 | 10 | **14.8** | 2.26 M |
 
 The 4090 spends about 40 times the energy of the laptop to reach the same answer. That is not a surprise once you see why: a two qubit statevector cannot occupy a 450 W card, so the run pays the card's idle floor (about 20 W on this host) plus the launch overhead for every one of the roughly 200 circuit evaluations, and the answer arrives no faster. The two meters also see different things, which is covered in [What is inside the energy boundary](#what-is-inside-the-energy-boundary), so read the ratio as an honest first indication rather than a settled figure.
 
@@ -262,7 +262,7 @@ Meter: NVML board power via `nvidia-ml-py`, sampled every 20 ms. Host CPU is out
 | 9 | 1 | 1,873,920 | 0.3 | 14.829 | 0.53 | yes |
 | 10 | 1 | 2,127,872 | 0.3 | 14.888 | 0.91 | yes |
 
-**Summary: 10 of 10 correct. Median 14.8 J per correct result (min 8.6, max 24.9). Median 2.20 million shots.**
+**Summary: 10 of 10 correct. Median 14.8 J per correct result (min 8.6, max 24.9). Median 2.26 million shots.**
 
 Run 1 in any fresh process is a warm up run: it includes CUDA context creation and kernel loading, and costs three to four times the wall time of the runs that follow. A separate single run earlier in the same session, also a first run, came in at 27.7 J and 1.3 s for the same reason. Both are kept in the CSV. From v0.3 onward the runner will execute and discard one warm up run before the metered set, so that this is handled by rule rather than by reading the table.
 
