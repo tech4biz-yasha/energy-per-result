@@ -171,8 +171,8 @@ The first task is the ground state energy of the hydrogen molecule, chosen becau
 | System | H2 at 0.735 Å bond length, STO-3G basis |
 | Qubit mapping | Parity mapping with two qubit reduction, 2 qubits |
 | Hamiltonian | 5 Pauli terms: II, IZ, ZI, ZZ, XX |
-| Reference answer | −1.8572750 Ha (electronic energy, exact diagonalisation) |
-| Tolerance | 1.6 mHa, the standard definition of chemical accuracy |
+| Reference answer | −1.8572750 Ha, the electronic energy from exact diagonalisation in the STO-3G basis. With the nuclear repulsion of 0.7199690 Ha the total energy is −1.1373060 Ha |
+| Tolerance | 1.6 mHa, the standard definition of chemical accuracy, measured against the exact result in this basis and not against experiment |
 | Method | Variational quantum eigensolver, single parameter ansatz |
 | Optimiser | COBYLA, two stage shot schedule |
 
@@ -188,9 +188,26 @@ The ground state of this Hamiltonian lives in the span of |01⟩ and |10⟩, so 
 
 Starting from |01⟩ (the Hartree Fock state), the RY rotation and CNOT produce cos(θ/2)|01⟩ + sin(θ/2)|10⟩. The optimiser searches θ.
 
+### What the run knows in advance
+
+This circuit can reach the ground state exactly, so a run has no approximation error to pay for. What is left is finding one angle from noisy energy readings, which makes this a sampling task and an optimiser task and little else. Each attempt starts from the Hartree Fock state with θ drawn at random from [0, 2π), and the angle it ends on is judged by an exact evaluation with no sampling. That exact check exists only because the problem is small enough to simulate; it is not available on a problem of useful size. The result table should be read with all three facts in mind.
+
+### Two ways the energy is read
+
+The repository holds two runners for this task, and they read the energy differently.
+
+| Runner | Task name in the rows | How one energy evaluation is read |
+|---|---|---|
+| `epr/run_h2.py` | `h2_vqe` | Qiskit Aer's `EstimatorV2` computes the exact expectation value and adds Gaussian noise whose standard deviation is 1/√shots. **No shot is drawn.** The shot count in these rows is what the schedule would cost on a machine that draws shots |
+| `epr/run_h2_shots.py` | `h2_vqe_shots` | The circuit is measured in the Z basis and in the X basis with a stated number of shots, and the energy is computed from the counts. Every shot in these rows was drawn by the simulator inside the metered window |
+
+The first runner's behaviour is read from the Aer source (`qiskit_aer/primitives/estimator_v2.py`, versions 0.15.1 and 0.18.4) and held by a test in this repository: asked for a precision of 1e-9, which would need about 10^18 shots, the estimator returns the exact value to six decimal places. Two things follow for the `h2_vqe` rows. Their joules are the measured cost of the energy evaluations a run makes, 29 to 39 of them in a single attempt run, with nothing added for shots. And the noise those runs saw was a model: 3.9 mHa at 65,536 shots, where the real shot noise of this Hamiltonian is 0.98 mHa at the ground state angle and at most 3.1 mHa at any angle (`shot_standard_error` in `epr/run_h2_shots.py` works these out from the outcome probabilities).
+
+The `h2_vqe` rows stay in `results/results.csv` unchanged. The rows of the shot-drawing runner go to `results/results_shots.csv`.
+
 ### Why two stages
 
-Shot noise sets a floor on how precisely any single energy evaluation can be known. At 1,024 shots the standard error on the energy is about 0.03 Ha, twenty times larger than the 1.6 mHa tolerance. No optimiser can converge inside a target smaller than the noise it is reading. The protocol therefore runs a coarse search at 1,024 shots to find the neighbourhood, then a fine search at 65,536 shots to settle, then evaluates the final parameters exactly to decide whether the answer counts.
+Shot noise sets a floor on how precisely any single energy evaluation can be known. At 1,024 shots the noise the first runner works under is about 0.03 Ha, twenty times larger than the 1.6 mHa tolerance (drawn shots give 0.006 to 0.025 Ha at that count, depending on the angle). No optimiser can converge inside a target smaller than the noise it is reading. The protocol therefore runs a coarse search at 1,024 shots to find the neighbourhood, then a fine search at 65,536 shots to settle, then evaluates the final parameters exactly to decide whether the answer counts.
 
 ```mermaid
 flowchart TD
@@ -206,7 +223,36 @@ flowchart TD
 
 Exact verification matters for a reason that showed up on the very first run: the optimiser's own reported minimum was *below* the true ground state, which is physically impossible. It was reporting its luckiest noisy sample. The benchmark never trusts the optimiser's number. It re-evaluates the parameters it found and judges that.
 
-Shot accounting counts two measurement bases per energy evaluation (the Z basis covers IZ, ZI and ZZ together; the X basis covers XX), multiplied by the shots at that stage, summed over every evaluation in every restart.
+Shot accounting counts two measurement bases per energy evaluation (the Z basis covers IZ, ZI and ZZ together; the X basis covers XX), multiplied by the shots at that stage, summed over every evaluation in every restart. In `h2_vqe` rows this is an accounting figure, as described under [Two ways the energy is read](#two-ways-the-energy-is-read). In `h2_vqe_shots` rows it is the number of shots drawn.
+
+### The shot-drawing runner
+
+`epr/run_h2_shots.py` keeps the task, the ansatz, the optimiser settings and the exact check, and changes four things.
+
+1. **Shots are drawn.** Each evaluation runs the two measured circuits and computes the energy from the counts.
+2. **Three energies are recorded for every run:** the exact energy at the final angle, which decides whether the run counts; a fresh evaluation at that angle from fine stage shots, which is the run's own estimate; and the value the optimiser reported. `sampled_correct` records whether the run's own estimate was inside the tolerance, which is the only check a machine too large to simulate could apply.
+3. **The tolerance is an option, and the fine stage shots follow it.** Shot noise falls as one over the square root of the shots, so the fine stage uses 65,536 × (1.6 mHa / tolerance)² shots per basis: 6,711 at 5 mHa, 65,536 at 1.6 mHa and 671,089 at 0.5 mHa. The coarse stage stays at 1,024. The shot count is therefore set by rule; what a sweep over the three tolerances measures is the joules and the two success counts.
+4. **Runs are metered together.** One invocation does one warm up run and discards it, takes an idle reading with the process asleep, then executes all its runs back to back inside one metered window. Each run's joules are the window's mean power multiplied by that run's own wall time, and `joules_net` is the same with the idle power subtracted. A run of a few tenths of a second is too short for the meter on its own; the window is long enough for it. The cost is that every run in a window is charged at the same mean power.
+
+Joules per correct result for a window is the energy of all its runs, correct or not, divided by the number of correct ones.
+
+Each row in `results/results_shots.csv` carries:
+
+| Column | Meaning |
+|---|---|
+| `timestamp_utc`, `task`, `machine`, `backend`, `meter` | As in `results.csv`; `task` is `h2_vqe_shots` and `backend` is `aer_shots_cpu` or `aer_shots_gpu` |
+| `window_id`, `window_runs` | Which metered window the run belongs to, and how many runs that window held |
+| `tolerance_ha` | The tolerance the run was judged against |
+| `shots_coarse`, `shots_fine`, `shots_total` | Shots per basis in each stage, and all shots drawn in the run |
+| `restarts` | How many attempts the run took |
+| `seconds` | The run's own wall time |
+| `joules`, `joules_net` | Window mean power times `seconds`, and the same above idle |
+| `window_watts`, `idle_watts`, `window_seconds`, `window_samples` | Mean power in the window, mean power in the idle reading, the time the meter integrated over, and its sample count |
+| `theta_start`, `theta_final` | The random starting angle and the final angle of the attempt that gave the answer |
+| `energy_exact_ha`, `energy_sampled_ha`, `energy_optimiser_ha` | The three energies described above |
+| `abs_error_exact_ha`, `abs_error_sampled_ha` | Their distances from the reference answer |
+| `correct`, `sampled_correct` | Inside the tolerance by the exact check, and by the run's own estimate |
+| `qiskit`, `qiskit_aer` | Library versions |
 
 ---
 
@@ -219,7 +265,7 @@ Same task, same tolerance, same code. Two machines so far.
 | Apple M1, Aer on CPU | macOS powermetrics | CPU + GPU + ANE package | 10 | 10 | **0.35** | 2.27 M |
 | NVIDIA RTX 4090, Aer on GPU | NVML | GPU board only | 10 | 10 | **14.8** | 2.26 M |
 
-The 4090 spends about 40 times the energy of the laptop to reach the same answer. That is not a surprise once you see why: a two qubit statevector cannot occupy a 450 W card, so the run pays the card's idle floor (about 20 W on this host) plus the launch overhead for every one of the roughly 200 circuit evaluations, and the answer arrives no faster. The two meters also see different things, which is covered in [What is inside the energy boundary](#what-is-inside-the-energy-boundary), so read the ratio as an honest first indication rather than a settled figure.
+The 4090 spends about 40 times the energy of the laptop to reach the same answer. That is not a surprise once you see why: a two qubit statevector cannot occupy a 450 W card, so the run pays the card's idle floor (about 20 W on this host) plus the launch overhead for every one of its energy evaluations, 29 to 39 in a single attempt run, and the answer arrives no faster. These are `h2_vqe` rows, in which no shot is drawn, so the ratio compares the cost of those evaluations on the two machines. The two meters also see different things, which is covered in [What is inside the energy boundary](#what-is-inside-the-energy-boundary), so read the ratio as an honest first indication rather than a settled figure.
 
 ### Backend: Aer statevector simulator on Apple M1 (MacBook Pro 17,1)
 
@@ -243,7 +289,7 @@ Meter: macOS `powermetrics`, combined CPU + GPU + ANE package power, 100 ms nomi
 Two things are already visible in ten runs:
 
 * **Restarts dominate the cost.** Run 7 needed four attempts and used roughly three times the energy of a single attempt run. On a real quantum processor, where each shot has a real price, this spread is the difference between a cheap answer and an expensive one.
-* **Shots scale with the tolerance, not with the problem size.** Over 2 million shots for a two qubit problem is entirely a consequence of asking for chemical accuracy from sampled expectation values. Any energy comparison that quotes a quantum result without stating its tolerance and shot count is not comparable to anything.
+* **The shot count in these rows is an accounting figure.** The schedule comes to over 2 million shots for a two qubit problem, and on a machine that draws shots that count would be set by the tolerance and not by the problem size. In these rows the simulator did not draw them, so the joules above do not contain their cost. The shot-drawing runner measures the version that does. Any energy comparison that quotes a quantum result without stating its tolerance and shot count is not comparable to anything.
 
 ### Backend: Aer statevector simulator on NVIDIA RTX 4090 (rented pod, Ubuntu 22.04, CUDA 12.4)
 
@@ -264,11 +310,15 @@ Meter: NVML board power via `nvidia-ml-py`, sampled every 20 ms. Host CPU is out
 
 **Summary: 10 of 10 correct. Median 14.8 J per correct result (min 8.6, max 24.9). Median 2.26 million shots.**
 
-Run 1 in any fresh process is a warm up run: it includes CUDA context creation and kernel loading, and costs three to four times the wall time of the runs that follow. A separate single run earlier in the same session, also a first run, came in at 27.7 J and 1.3 s for the same reason. Both are kept in the CSV. From v0.3 onward the runner will execute and discard one warm up run before the metered set, so that this is handled by rule rather than by reading the table.
+Run 1 in any fresh process is a warm up run: it includes CUDA context creation and kernel loading, and costs three to four times the wall time of the runs that follow. A separate single run earlier in the same session, also a first run, came in at 27.7 J and 1.3 s for the same reason. Both are kept in the CSV. The shot-drawing runner executes and discards one warm up run before its metered window, so that this is handled by rule rather than by reading the table.
 
 The 4090 rows have 14 to 50 meter samples each against 3 on the laptop, so the GPU numbers are the better resolved of the two.
 
 The full rows are in [`results/results.csv`](results/results.csv). Rows where the meter recorded zero samples are kept but carry `joules = 0` and are excluded from every summary above.
+
+### Task 1 with drawn shots
+
+No measured rows yet. The runner is in the repository and is covered by the tests; its rows will be added here from a metered run at the three tolerances, 5, 1.6 and 0.5 mHa.
 
 ---
 
@@ -300,6 +350,21 @@ python epr/run_h2.py 10 --device GPU
 ```
 
 `--device CPU` on the same machine runs Aer on the host instead, still metered by NVML, which gives a useful "GPU present but idle" control row.
+
+**The shot-drawing runner**
+
+```bash
+# Linux with an NVIDIA GPU: three windows of 30 runs, one per tolerance
+python epr/run_h2_shots.py --runs 30 --tolerance-mha 5 1.6 0.5 --device GPU
+
+# macOS, Apple silicon
+sudo .venv/bin/python epr/run_h2_shots.py --runs 30 --tolerance-mha 5 1.6 0.5
+
+# any machine, no meter: checks the task and writes nothing
+python epr/run_h2_shots.py --runs 3 --dry-run
+```
+
+It prints one line per window and appends one row per run to `results/results_shots.csv`.
 
 Each run prints one line and appends one row:
 
@@ -378,8 +443,9 @@ Milestones the project is working toward:
 |---|---|
 | v0.1 | H2 on the local simulator with a working meter. Done. |
 | v0.2 | Same task on an NVIDIA GPU with NVML metering. First cross machine comparison. **This release.** |
-| v0.3 | Same task submitted to a real QPU. First measured versus disclosed comparison. |
-| v0.4 | Second task (LLM inference). Meter and runner split into modules. |
+| v0.3 | The H2 task with drawn shots: exact and sampled energy recorded for every run, a tolerance sweep at 5, 1.6 and 0.5 mHa, runs metered in one window with an idle reading. The runner is in the repository; its measured rows are the remaining step. |
+| v0.4 | Same task submitted to a real QPU. First measured versus disclosed comparison. |
+| v0.5 | Second task (LLM inference). Meter and runner split into modules. |
 | v1.0 | Three tasks, four backends, a written specification, and at least one independent group reproducing a row. |
 
 ---
@@ -388,12 +454,13 @@ Milestones the project is working toward:
 
 These are stated so nobody has to discover them.
 
-* **Meter resolution.** `powermetrics` delivers roughly three to four samples per second in practice regardless of the requested interval, so a 0.3 s task is integrated from three samples. Sub second tasks on fast machines need either a longer task or a faster meter. Task 2 is being chosen partly to run long enough that this stops mattering.
+* **Meter resolution.** `powermetrics` delivers roughly three to four samples per second in practice regardless of the requested interval, so a 0.3 s task is integrated from three samples. Sub second tasks on fast machines need either a longer task or a faster meter. The shot-drawing runner meters all its runs in one window for this reason. Task 2 is being chosen partly to run long enough that this stops mattering.
 * **Package power only.** The Apple silicon meter sees CPU, GPU and neural engine. Memory, storage and PSU losses are outside it. Laptop joules are a lower bound.
-* **Simulator shots are free.** On the simulator, a shot costs a few microseconds of CPU. On real hardware a shot costs real time on an expensive machine. Shot counts are reported precisely so that the same run can be re-costed against any hardware's per shot figure.
+* **Simulator shots are cheap, and in the `h2_vqe` rows they were not drawn.** Those rows read each energy from an estimator that adds modelled noise to the exact value, so their joules hold no shot cost at all. In `h2_vqe_shots` rows the shots are drawn, but drawing a shot on the simulator is sampling from a stored two qubit state, far cheaper than a shot on real hardware, where it costs real time on an expensive machine. Shot counts are reported precisely so that the same run can be re-costed against any hardware's per shot figure.
+* **The exact check is a simulator's privilege.** A run counts as correct when the exact energy at its final angle is inside the tolerance. A machine too large to simulate has only its own sampled estimate, which is why the shot-drawing runner records both.
 * **Two machines, two boundaries.** The laptop meter and the GPU meter leave out different components, so the 40x figure is a first indication, not a measurement of the whole machine on either side. Wall power on both is the fix.
-* **Ten runs per backend.** Enough to see the shape, not enough for tight error bars. Thirty or more per backend, with an idle baseline measured separately, is the target before any number is called final.
-* **Warm up.** The first run in a fresh process on the GPU carries CUDA startup. It is in the CSV and in the table above. From v0.3 it is discarded by rule before metering starts.
+* **Ten runs per backend.** Enough to see the shape, not enough for tight error bars. Thirty or more per backend, with an idle baseline measured separately, is the target before any number is called final, and is what the shot-drawing runner does by default.
+* **Warm up.** The first run in a fresh process on the GPU carries CUDA startup. It is in the CSV and in the table above. The shot-drawing runner discards it by rule before metering starts.
 * **Single parameter ansatz.** The H2 task uses the problem specific one parameter circuit. A hardware efficient ansatz with more parameters restarts far more often under shot noise and will be added as a variant, because the difference between the two is itself an energy result worth publishing.
 
 ---
