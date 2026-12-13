@@ -318,7 +318,32 @@ The full rows are in [`results/results.csv`](results/results.csv). Rows where th
 
 ### Task 1 with drawn shots
 
-No measured rows yet. The runner is in the repository and is covered by the tests; its rows will be added here from a metered run at the three tolerances, 5, 1.6 and 0.5 mHa.
+Backend: Aer statevector simulator on an NVIDIA RTX 4090 (rented pod), Qiskit 1.4.6, Aer 0.18.4. Meter: NVML board power via `nvidia-ml-py`; the host CPU is outside the container's view and is not included. Three windows of 30 runs, one per tolerance, 13 December 2026, from the command shown under [Run it yourself](#run-it-yourself).
+
+| Tolerance | Fine stage shots per basis | Runs | Correct by exact check | Correct by own sampled estimate | Median shots drawn | Median seconds | Window power (W) | Idle power (W) | J per correct result | J above idle per correct result |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 mHa | 6,711 | 30 | 30 | 27 | 267,086 | 2.095 | 56.04 | 54.81 | **124.65** | **2.73** |
+| 1.6 mHa | 65,536 | 30 | 30 | 28 | 2,259,968 | 5.245 | 58.12 | 56.15 | **327.99** | **11.12** |
+| 0.5 mHa | 671,089 | 30 | 30 | 27 | 21,521,952 | 12.698 | 61.30 | 58.11 | **793.20** | **41.22** |
+
+The windows lasted 66.7 s, 169.3 s and 388.2 s and hold 663, 1,089 and 1,160 meter samples. Joules per correct result is the energy of all 30 runs in a window divided by the number of correct runs.
+
+What these 90 rows show:
+
+* **The card's idle draw is nearly all of the energy.** The idle reading was 54.8 to 58.1 W and the windows ran at 56.0 to 61.3 W, so the task added 1.2 W, 2.0 W and 3.2 W. Between 95% and 98% of each window's joules would have been spent by the card doing nothing. Both columns are printed for that reason: the first is what the answer cost on this card, the second is what the task added to it.
+* **Energy grows far more slowly than shots.** From 5 mHa to 0.5 mHa the fine stage shots rise 100 times and the median shots drawn rise about 81 times. Joules per correct result rise 6.4 times, and joules above idle rise 15 times. A simulator samples a stored two qubit state, so a hundred times the shots does not cost a hundred times the energy. On hardware that pays for each shot in machine time, the shot column is the one to re-cost.
+* **The exact check passed all 90 runs. The run's own estimate passed 82.** In the other eight, the final angle was inside the tolerance, and the fresh estimate drawn at that angle landed outside it, at 1.05 to 1.81 times the tolerance. The shot rule holds the standard error of that estimate at about 0.61 of the tolerance at the ground state angle (`shot_standard_error`), and a normal spread of that width puts about one estimate in ten outside. Eight of 90 is in line with that. A machine too large to simulate would have only this second column, and would have to spend more shots on the final reading to trust it.
+* **The optimiser's reported minimum was below the true ground state in 87 of the 90 runs.** It reports its luckiest sample, as described under [Why two stages](#why-two-stages), which is why that number is recorded and never used to judge a run.
+* **One run in 90 needed a second attempt.** It is in the 1.6 mHa window.
+
+Four things to hold against these rows:
+
+* The meter asks for a sample every 20 ms and delivered about 10, 6 and 3 samples per second in the three windows. The windows are long enough that each still holds several hundred samples.
+* The idle reading rose across the session, from 54.81 W to 56.15 W to 58.11 W, so each window is set against the idle reading taken just before it.
+* Of the 90 run times, 82 sit within 10 ms of a multiple of 0.1 s. The cause has not been traced. It bounds how finely the energy is shared between the runs of a window, and leaves the window totals untouched.
+* These rows come from a different rented pod than the `h2_vqe` rows above, with a different idle draw and a different way of metering, so the two sets of 4090 figures are not a like for like pair.
+
+The full rows are in [`results/results_shots.csv`](results/results_shots.csv).
 
 ---
 
@@ -443,7 +468,7 @@ Milestones the project is working toward:
 |---|---|
 | v0.1 | H2 on the local simulator with a working meter. Done. |
 | v0.2 | Same task on an NVIDIA GPU with NVML metering. First cross machine comparison. **This release.** |
-| v0.3 | The H2 task with drawn shots: exact and sampled energy recorded for every run, a tolerance sweep at 5, 1.6 and 0.5 mHa, runs metered in one window with an idle reading. The runner is in the repository; its measured rows are the remaining step. |
+| v0.3 | The H2 task with drawn shots: exact and sampled energy recorded for every run, a tolerance sweep at 5, 1.6 and 0.5 mHa, runs metered in one window with an idle reading. The runner and its first measured rows, from one NVIDIA RTX 4090, are in the repository. |
 | v0.4 | Same task submitted to a real QPU. First measured versus disclosed comparison. |
 | v0.5 | Second task (LLM inference). Meter and runner split into modules. |
 | v1.0 | Three tasks, four backends, a written specification, and at least one independent group reproducing a row. |
