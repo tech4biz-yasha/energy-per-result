@@ -2,6 +2,7 @@
 
     python epr/analyse_shots.py results/results_shots.csv
     python epr/analyse_shots.py results/results_shots_v2.csv
+    python epr/analyse_shots.py --meter-log results/meter_logs/h2_shots_20261214T054701Z.csv
 
 For each tolerance it prints the counts, the joules per correct result and the joules per accepted result. A result
 is correct when the exact energy at the final angle is inside the tolerance. It is accepted when the run's own
@@ -13,8 +14,15 @@ over the runs. Files written by the current runner record the evaluations of eac
 there the count is worked back from the shot total, which is two bases times (1,024 shots for each coarse
 evaluation plus the fine stage shots for each fine one); a run whose total can be split in more than one way is
 left out of the fit and counted.
+
+For files that record them it also prints the measured time per evaluation in each stage, the spread of the idle
+readings and of the GPU temperature, the power each window added above its idle reading, and how often the exact
+energy lay inside the error bar of the run's own estimate.
+
+With --meter-log it summarises a file written by epr/gpu_meter.py: how many readings it holds, how often each power
+reading changed its value, and how often the usage reading equals the average reading.
 """
-import csv, sys
+import argparse, csv
 from collections import OrderedDict
 
 import numpy as np
@@ -111,8 +119,81 @@ def stage_times(rows):
     return out
 
 
+def windows(rows):
+    """One record per metered window, in the order the windows were run, for files that record temperatures."""
+    if not rows or rows[0].get("window_temp_c") in (None, ""):
+        return None
+    seen = OrderedDict()
+    for r in rows:
+        seen.setdefault(r["window_id"], r)
+    return [dict(tolerance_ha=float(r["tolerance_ha"]), round=int(r["round"]), idle_watts=float(r["idle_watts"]),
+                 window_watts=float(r["window_watts"]), added_watts=float(r["window_watts"]) - float(r["idle_watts"]),
+                 window_seconds=float(r["window_seconds"]), window_samples=int(r["window_samples"]),
+                 idle_temp_c=float(r["idle_temp_c"]), window_temp_c=float(r["window_temp_c"]),
+                 usage_gap_watts=float(r["window_watts"]) - float(r["window_watts_usage"]))
+            for r in seen.values()]
+
+
+def error_bar_coverage(rows):
+    """How many runs have the exact energy within one, and within two, error bars of their own estimate."""
+    if not rows or rows[0].get("energy_sampled_se_ha") in (None, ""):
+        return None
+    ratio = [abs(float(r["energy_sampled_ha"]) - float(r["energy_exact_ha"])) / float(r["energy_sampled_se_ha"])
+             for r in rows]
+    return dict(runs=len(ratio), within_one=sum(x <= 1 for x in ratio), within_two=sum(x <= 2 for x in ratio))
+
+
+def round_seconds(rows, step=0.1, margin=0.010):
+    """How many run times sit within `margin` seconds of a multiple of `step` seconds."""
+    return sum(abs(float(r["seconds"]) / step - round(float(r["seconds"]) / step)) * step <= margin for r in rows)
+
+
+def meter_log(path):
+    """A summary of a file written by epr/gpu_meter.py."""
+    t, usage, instant, average, temp = [], [], [], [], []
+    num = lambda v: float(v) if v != "" else None
+    with open(path) as f:
+        for line in f:
+            p = line.strip().split(",")
+            if len(p) >= 5 and p[0][:1].isdigit():
+                t.append(float(p[0])); usage.append(num(p[1])); instant.append(num(p[2]))
+                average.append(num(p[3])); temp.append(num(p[4]))
+    span = t[-1] - t[0]
+    def changes(values):
+        """Times at which a reading shows a new value, and the median time between two such changes."""
+        at = [t[i] for i in range(1, len(values)) if values[i] is not None and values[i] != values[i - 1]]
+        gaps = [b - a for a, b in zip(at, at[1:])]
+        return len(at), (float(np.median(gaps)) if gaps else float("nan"))
+    mean = lambda values: float(np.mean([v for v in values if v is not None])) if any(v is not None for v in values) else float("nan")
+    out = dict(readings=len(t), seconds=span, per_second=(len(t) - 1) / span if span > 0 else float("nan"),
+               longest_gap=max(b - a for a, b in zip(t, t[1:])) if len(t) > 1 else float("nan"),
+               usage_equals_average=sum(u is not None and u == a for u, a in zip(usage, average)),
+               blank_instant=sum(v is None for v in instant), blank_usage=sum(v is None for v in usage),
+               usage_mean=mean(usage), instant_mean=mean(instant), average_mean=mean(average),
+               instant_min=min(v for v in instant if v is not None) if mean(instant) == mean(instant) else float("nan"),
+               instant_max=max(v for v in instant if v is not None) if mean(instant) == mean(instant) else float("nan"),
+               temp_min=min(v for v in temp if v is not None), temp_max=max(v for v in temp if v is not None))
+    out["instant_changes"], out["instant_change_gap"] = changes(instant)
+    out["usage_changes"], out["usage_change_gap"] = changes(usage)
+    return out
+
+
 def main(argv=None):
-    paths = (argv if argv is not None else sys.argv[1:]) or ["results/results_shots.csv"]
+    ap = argparse.ArgumentParser(description="Rebuild the quoted figures from results files and meter logs.")
+    ap.add_argument("results", nargs="*", help="results files; default results/results_shots.csv")
+    ap.add_argument("--meter-log", action="append", default=[], help="a file written by epr/gpu_meter.py")
+    a = ap.parse_args(argv)
+    paths = a.results or ([] if a.meter_log else ["results/results_shots.csv"])
+    for path in a.meter_log:
+        m = meter_log(path)
+        print(f"{path}: {m['readings']} readings over {m['seconds']:.1f} s, {m['per_second']:.1f} per second, longest "
+              f"gap {m['longest_gap'] * 1000:.0f} ms; blank instant {m['blank_instant']}, blank usage {m['blank_usage']}")
+        print(f"  mean power: usage {m['usage_mean']:.3f} W, instant {m['instant_mean']:.3f} W, average "
+              f"{m['average_mean']:.3f} W; instant from {m['instant_min']:.3f} to {m['instant_max']:.3f} W; temperature "
+              f"{m['temp_min']:g} to {m['temp_max']:g} C")
+        print(f"  the usage reading equals the average reading in {m['usage_equals_average']} of {m['readings']} readings")
+        print(f"  a new value: instant {m['instant_changes']} times (median {m['instant_change_gap'] * 1000:.0f} ms "
+              f"apart), usage {m['usage_changes']} times (median {m['usage_change_gap'] * 1000:.0f} ms apart)")
     for path in paths:
         rows = load(path)
         print(f"{path}: {len(rows)} runs")
@@ -140,6 +221,24 @@ def main(argv=None):
                 print(f"    tolerance {tol * 1000:g} mHa  measured {st['coarse'] * 1000:.1f} ms per coarse evaluation "
                       f"(1,024 shots per basis), {st['fine'] * 1000:.1f} ms per fine evaluation ({st['fine_shots']:,} "
                       f"shots per basis); evaluations are {st['inside_evaluations'] * 100:.0f}% of the run time")
+        print(f"  run times within 10 ms of a multiple of 0.1 s: {round_seconds(rows)} of {len(rows)}")
+        cover = error_bar_coverage(rows)
+        if cover:
+            print(f"  exact energy within one error bar of the run's own estimate: {cover['within_one']} of "
+                  f"{cover['runs']}; within two: {cover['within_two']}")
+        wins = windows(rows)
+        if wins:
+            idle = [w["idle_watts"] for w in wins]
+            temps = [w["idle_temp_c"] for w in wins] + [w["window_temp_c"] for w in wins]
+            print(f"  {len(wins)} windows; idle readings {min(idle):.2f} to {max(idle):.2f} W, mean {np.mean(idle):.2f}, "
+                  f"standard deviation {np.std(idle):.2f}; GPU temperature {min(temps):g} to {max(temps):g} C")
+            for tol in dict.fromkeys(w["tolerance_ha"] for w in wins):
+                mine = [w for w in wins if w["tolerance_ha"] == tol]
+                added = [w["added_watts"] for w in mine]; secs = [w["window_seconds"] for w in mine]
+                gap = [abs(w["usage_gap_watts"]) for w in mine]
+                print(f"    tolerance {tol * 1000:g} mHa  {len(mine)} windows of {min(secs):.1f} to {max(secs):.1f} s; "
+                      f"power added above idle {min(added):.2f} to {max(added):.2f} W, mean {np.mean(added):.2f}; "
+                      f"instant and usage readings of a window differ by at most {max(gap):.2f} W")
 
 
 if __name__ == "__main__":

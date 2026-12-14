@@ -332,6 +332,8 @@ The full rows are in [`results/results.csv`](results/results.csv). Rows where th
 
 ### Task 1 with drawn shots
 
+#### First session
+
 Backend: Aer statevector simulator on an NVIDIA RTX 4090 (rented pod), Qiskit 1.4.6, Aer 0.18.4. Meter: NVML board power via `nvidia-ml-py`; the host CPU is outside the container's view and is not included. Three windows of 30 runs, one per tolerance, 13 December 2026, with the meter thread inside the runner's process (repository revision `b18029f`).
 
 | Tolerance | Fine stage shots per basis | Runs | Correct by exact check | Correct by own sampled estimate | Median shots drawn | Median seconds | Window power (W) | Idle power (W) | J per correct result | J above idle per correct result |
@@ -368,10 +370,45 @@ Four things to hold against these rows:
 
 * The meter asks for a sample every 20 ms and delivered about 10, 6 and 3 samples per second in the three windows. The windows are long enough that each still holds several hundred samples. The falling rate suggests the meter thread and the work were competing inside one Python process, which is why the current runner puts the meter in a process of its own.
 * The idle reading rose across the session, from 54.81 W to 56.15 W to 58.11 W, so each window is set against the idle reading taken just before it. With one window per tolerance, the drift still leans on the tolerances unequally, and the GPU temperature was not recorded. The current runner interleaves the tolerances and records the temperature.
-* Of the 90 run times, 82 sit within 10 ms of a multiple of 0.1 s. The cause has not been traced; a meter in its own process will show whether the meter thread was part of it. It bounds how finely the energy is shared between the runs of a window, and leaves the window totals untouched.
+* Of the 90 run times, 82 sit within 10 ms of a multiple of 0.1 s. The cause has not been traced; the second session, with the meter in its own process, shows far less of it. It bounds how finely the energy is shared between the runs of a window, and leaves the window totals untouched.
 * These rows come from a different rented pod than the `h2_vqe` rows above, with a different idle draw and a different way of metering, so the two sets of 4090 figures are not a like for like pair.
 
 The full rows are in [`results/results_shots.csv`](results/results_shots.csv).
+
+#### Second session: interleaved rounds and a meter in its own process
+
+Backend: Aer statevector simulator on an NVIDIA RTX 4090 in a different rented pod from the first session (host CPU AMD Ryzen 9 7950X, driver 595.112.13), Python 3.12.3, Qiskit 1.4.6, qiskit-aer-gpu 0.18.4. Meter: `epr/gpu_meter.py` in a process of its own, NVML instant reading; the host CPU is not included. Six rounds over the three tolerances in six different orders, five runs per window, 18 windows, 14 December 2026, repository revision `baec34f`, from the first command under [Run it yourself](#run-it-yourself).
+
+| Tolerance | Runs | Correct by exact check | Accepted by own estimate | Median shots drawn | Median seconds | J per correct result | J above idle per correct result | J per accepted result | J above idle per accepted result |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 mHa | 30 | 30 | 25 | 267,086 | 0.291 | **16.68** | 0.15 | **20.02** | 0.18 |
+| 1.6 mHa | 30 | 30 | 28 | 2,333,696 | 1.011 | **57.32** | 0.39 | **61.42** | 0.42 |
+| 0.5 mHa | 30 | 30 | 25 | 24,192,996 | 2.727 | **149.90** | 4.14 | **179.88** | 4.97 |
+
+What these 90 rows show:
+
+* **The idle draw has two levels, and the tables use the higher one.** Before the runner started, the bare card drew 14.6 W (248 readings over 5 s). With the runner started and asleep between windows, the 18 idle readings were 51.09 to 51.69 W. The step is in the meter log: its first 23 readings are between 14.3 and 15.0 W and every later reading is between 49.8 and 54.3 W. About 37 W of what these tables call idle is therefore the card held open by the runner's process before any run is made, and the figures above idle are what the runs add on top of that.
+* **The energy above idle is resolved at 0.5 mHa only.** The six 0.5 mHa windows each added between 1.06 and 1.78 W to their idle reading. The six 1.6 mHa windows added between 0.00 and 0.68 W, and the six 5 mHa windows between minus 0.11 and 0.96 W, while the idle readings themselves have a standard deviation of 0.18 W. The 5 mHa windows lasted 1.2 to 2.2 s, and the power reading takes a new value about twice a second, so each held only a few distinct readings. The figures above idle at 5 and 1.6 mHa are at the level of that noise. The full draw figures do not have this problem: they rest on a window power of 51.4 to 53.1 W and are set almost entirely by the run time.
+* **What the power readings are.** The usage reading, which the first session used, equals NVML's average reading in 14,810 of the 14,811 readings of the session, so on this card and driver it is the one second average. The instant reading and the usage reading both took a new value about twice a second during the session (a median of 508 ms between changes) and about once a second on the bare card. The meter asked 50 times a second and was served 47.4 times a second, so it read the same value about two dozen times in a row, and energy cannot be shared between runs more finely than about half a second. Over a window the two readings differ by at most 0.50 W at 5 mHa, 0.22 W at 1.6 mHa and 0.16 W at 0.5 mHa.
+* **The meter in its own process kept its rate.** It delivered 14,811 readings over 312.5 s with a longest gap of 80 ms, against 3 to 10 readings a second in the first session. Of the 90 run times, 30 sit within 10 ms of a multiple of 0.1 s, against 82 of 90 in the first session. Two things changed between the sessions, the meter moved out of the runner's process and the pod is a different machine, so these rows do not say which of the two removed the pattern.
+* **No drift this time.** The idle reading stayed between 51.09 and 51.69 W while the GPU temperature rose from 34 to 39 °C over the session.
+* **Where the run time goes, measured.** Energy evaluations are 94%, 98% and 99% of the run time at 5, 1.6 and 0.5 mHa. A coarse evaluation (1,024 shots per basis) took 6.3 ms, 11.3 ms and 7.5 ms in the three groups of runs. A fine evaluation took 9.3 ms at 6,711 shots per basis, 45.4 ms at 65,536 and 147.4 ms at 671,089. So the fixed cost of an evaluation on this pod is roughly 6 to 11 ms, and the cost of a shot is not one figure: between the first two fine sizes it is 0.31 microseconds per shot, and between the last two it is 0.084. This is why a single cost per evaluation and a single cost per shot again fit poorly (14.3 ms and 0.096 microseconds, R² of 0.92, with the median 5 mHa run put at 0.57 s where 0.29 s was measured).
+* **The error bar behaves as an error bar should.** The exact energy lay within one error bar of the run's own estimate in 62 of the 90 runs and within two in 85, where a normal spread gives about 68% and 95%. The run's own estimate accepted 78 of the 90 runs, and all 12 it rejected had passed the exact check. Counting only accepted results raises the cost by 20% at 5 and 0.5 mHa and by 7% at 1.6 mHa.
+* **The optimiser's reported minimum was below the ground state in 84 of the 90 runs, and six runs needed a second attempt** (two at 5 mHa, three at 1.6 mHa, one at 0.5 mHa).
+
+The two sessions side by side: with the same card model, the same task and the same Qiskit and Aer versions, the second session spent 7.5, 5.7 and 5.3 times fewer joules per correct result than the first at 5, 1.6 and 0.5 mHa. The board power was close in both (51.8 to 52.8 W in the runs here, 56.0 to 61.3 W there). The run time is what differs: the median run was 7.2, 5.2 and 4.7 times shorter here. The sessions differ in the pod and in where the meter ran, and the first pod's host CPU was not recorded, so the rows do not say how much of that each accounts for. They do show that the joules a board meter reports for this task follow the run time, and that the run time is set by more than the card model.
+
+Three things to hold against these rows:
+
+* The 5 mHa windows are too short for this meter, as described above. A later session should size each window by time, so that every window holds enough distinct power readings.
+* The idle reading is taken with the runner's process holding the card open. Against the bare card the runs would be charged more.
+* This is one session on one rented card, with the host CPU outside the meter.
+
+The rows are in [`results/results_shots_v2.csv`](results/results_shots_v2.csv) and the meter's readings in [`results/meter_logs/h2_shots_20261214T054701Z.csv`](results/meter_logs/h2_shots_20261214T054701Z.csv). The run's printed lines, the pod's driver and package versions and the bare card readings are under [`docs/evidence/2026-12-14-rtx4090/`](docs/evidence/2026-12-14-rtx4090/). The figures in this subsection are rebuilt by:
+
+```bash
+python epr/analyse_shots.py results/results_shots_v2.csv --meter-log results/meter_logs/h2_shots_20261214T054701Z.csv --meter-log docs/evidence/2026-12-14-rtx4090/bare_idle_check.csv
+```
 
 ---
 
@@ -398,7 +435,7 @@ sudo chown -R $(whoami) results
 git clone https://github.com/tech4biz-yasha/energy-per-result.git
 cd energy-per-result
 python3 -m venv .venv && source .venv/bin/activate
-pip install "qiskit<2" qiskit-aer-gpu scipy numpy nvidia-ml-py   # aer-gpu 0.15 needs Qiskit 1.x
+pip install "qiskit<2" qiskit-aer-gpu scipy numpy nvidia-ml-py   # the shot-drawing rows used qiskit 1.4.6 and qiskit-aer-gpu 0.18.4
 python epr/run_h2.py 10 --device GPU
 ```
 
@@ -502,7 +539,7 @@ Milestones the project is working toward:
 |---|---|
 | v0.1 | H2 on the local simulator with a working meter. Done. |
 | v0.2 | Same task on an NVIDIA GPU with NVML metering. First cross machine comparison. **This release.** |
-| v0.3 | The H2 task with drawn shots: exact and sampled energy recorded for every run, a tolerance sweep at 5, 1.6 and 0.5 mHa, runs metered in one window with an idle reading. The runner and its first measured rows, from one NVIDIA RTX 4090, are in the repository. |
+| v0.3 | The H2 task with drawn shots: exact and sampled energy recorded for every run, a tolerance sweep at 5, 1.6 and 0.5 mHa, runs metered in one window with an idle reading. The runner and measured rows from two sessions on rented NVIDIA RTX 4090 pods are in the repository. |
 | v0.4 | Same task submitted to a real QPU. First measured versus disclosed comparison. |
 | v0.5 | Second task (LLM inference). Meter and runner split into modules. |
 | v1.0 | Three tasks, four backends, a written specification, and at least one independent group reproducing a row. |
@@ -514,6 +551,7 @@ Milestones the project is working toward:
 These are stated so nobody has to discover them.
 
 * **Meter resolution.** `powermetrics` delivers roughly three to four samples per second in practice regardless of the requested interval, so a 0.3 s task is integrated from three samples. Sub second tasks on fast machines need either a longer task or a faster meter. The shot-drawing runner meters all its runs in one window for this reason. Task 2 is being chosen partly to run long enough that this stops mattering.
+* **The GPU power reading is slow.** On the RTX 4090 of the second shot-drawing session, NVML's power readings took a new value about twice a second, and the usage reading was the one second average. A window of a second or two holds only a few distinct readings, so short windows give a poorly resolved power.
 * **Package power only.** The Apple silicon meter sees CPU, GPU and neural engine. Memory, storage and PSU losses are outside it. Laptop joules are a lower bound.
 * **Simulator shots are cheap, and in the `h2_vqe` rows they were not drawn.** Those rows read each energy from an estimator that adds modelled noise to the exact value, so their joules hold no shot cost at all. In `h2_vqe_shots` rows the shots are drawn, but drawing a shot on the simulator is sampling from a stored two qubit state, far cheaper than a shot on real hardware, where it costs real time on an expensive machine. Shot counts are reported precisely so that the same run can be re-costed against any hardware's per shot figure.
 * **The exact check is a simulator's privilege.** A run counts as correct when the exact energy at its final angle is inside the tolerance. A machine too large to simulate has only its own sampled estimate, which is why the shot-drawing runner records both.
