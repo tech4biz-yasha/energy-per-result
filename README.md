@@ -203,7 +203,7 @@ The repository holds two runners for this task, and they read the energy differe
 
 The first runner's behaviour is read from the Aer source (`qiskit_aer/primitives/estimator_v2.py`, versions 0.15.1 and 0.18.4) and held by a test in this repository: asked for a precision of 1e-9, which would need about 10^18 shots, the estimator returns the exact value to six decimal places. Two things follow for the `h2_vqe` rows. Their joules are the measured cost of the energy evaluations a run makes, 29 to 39 of them in a single attempt run, with nothing added for shots. And the noise those runs saw was a model: 3.9 mHa at 65,536 shots, where the real shot noise of this Hamiltonian is 0.98 mHa at the ground state angle and at most 3.1 mHa at any angle (`shot_standard_error` in `epr/run_h2_shots.py` works these out from the outcome probabilities).
 
-The `h2_vqe` rows stay in `results/results.csv` unchanged. The rows of the shot-drawing runner go to `results/results_shots.csv`.
+The `h2_vqe` rows stay in `results/results.csv` unchanged. The first rows of the shot-drawing runner are in `results/results_shots.csv`, and rows from its current version go to `results/results_shots_v2.csv`.
 
 ### Why two stages
 
@@ -230,13 +230,21 @@ Shot accounting counts two measurement bases per energy evaluation (the Z basis 
 `epr/run_h2_shots.py` keeps the task, the ansatz, the optimiser settings and the exact check, and changes four things.
 
 1. **Shots are drawn.** Each evaluation runs the two measured circuits and computes the energy from the counts.
-2. **Three energies are recorded for every run:** the exact energy at the final angle, which decides whether the run counts; a fresh evaluation at that angle from fine stage shots, which is the run's own estimate; and the value the optimiser reported. `sampled_correct` records whether the run's own estimate was inside the tolerance, which is the only check a machine too large to simulate could apply.
+2. **Three energies are recorded for every run:** the exact energy at the final angle, which decides whether the run counts; a fresh evaluation at that angle from fine stage shots, which is the run's own estimate; and the value the optimiser reported. `sampled_correct` records whether the run's own estimate was inside the tolerance, which is the only check a machine too large to simulate could apply. `energy_sampled_se_ha` is the error bar of that estimate, worked out from its counts alone.
 3. **The tolerance is an option, and the fine stage shots follow it.** Shot noise falls as one over the square root of the shots, so the fine stage uses 65,536 × (1.6 mHa / tolerance)² shots per basis: 6,711 at 5 mHa, 65,536 at 1.6 mHa and 671,089 at 0.5 mHa. The coarse stage stays at 1,024. The shot count is therefore set by rule; what a sweep over the three tolerances measures is the joules and the two success counts.
-4. **Runs are metered together.** One invocation does one warm up run and discards it, takes an idle reading with the process asleep, then executes all its runs back to back inside one metered window. Each run's joules are the window's mean power multiplied by that run's own wall time, and `joules_net` is the same with the idle power subtracted. A run of a few tenths of a second is too short for the meter on its own; the window is long enough for it. The cost is that every run in a window is charged at the same mean power.
+4. **Runs are metered together.** Before its first window each tolerance gets one warm up run, which is discarded. A window is an idle reading with the process asleep, then its runs back to back inside one metered stretch. Each run's joules are the window's mean power multiplied by that run's own wall time, and `joules_net` is the same with the idle power subtracted. A run of a few tenths of a second is too short for the meter on its own; the window is long enough for it. The cost is that every run in a window is charged at the same mean power.
 
-Joules per correct result for a window is the energy of all its runs, correct or not, divided by the number of correct ones.
+Joules per correct result is the energy of all the runs, correct or not, divided by the number of correct ones. Joules per accepted result divides the same energy by the number of runs whose own estimate was inside the tolerance. With no exact reference a run can only be judged that way, and a run that fails it is run again.
 
-Each row in `results/results_shots.csv` carries:
+Three further things came out of a review of the first measured rows, and the runner now does them.
+
+* **The tolerances can be interleaved.** With `--rounds`, every round visits each tolerance once, each visit with its own idle reading and its own window, and each round takes the tolerances in a different order: with three tolerances, six rounds use each of the six possible orders once. A slow drift of the idle power over a session then falls on every tolerance alike, and no tolerance always runs straight after the same one. Without it, each tolerance gets one window, as in the first rows.
+* **On Linux the meter is a process of its own.** `epr/gpu_meter.py` takes a reading every 20 ms by default and writes each one as a line with a wall clock time, three NVML power readings and the GPU temperature, and the runner only notes the time at which each idle reading and each window starts and ends. The meter and the work no longer share a Python interpreter. `--meter in-process` keeps the meter thread inside the runner, which is how the first rows were taken.
+* **Three power readings are logged, and the row says which one it used.** NVML gives a power usage reading, which the first rows used, and two fields it calls power instant and power average. NVIDIA's `nvidia-smi` documentation describes the instantaneous draw as the last measured power draw for the entire board and the average draw as the average for the last second. The window's power is taken from the instant reading where the driver gives it and from the usage reading otherwise; `power_field` records which, and `window_watts_usage` holds the same window read from the usage reading so the two can be compared.
+
+The runner also counts the energy evaluations of each stage and the time spent inside them, so the split of a run's time between evaluations and shots is recorded and does not have to be fitted.
+
+The first measured rows are in `results/results_shots.csv` and keep the 30 columns they were written with. Rows from the current runner go to `results/results_shots_v2.csv`, which has those 30 columns and the ten at the foot of this table:
 
 | Column | Meaning |
 |---|---|
@@ -253,6 +261,12 @@ Each row in `results/results_shots.csv` carries:
 | `abs_error_exact_ha`, `abs_error_sampled_ha` | Their distances from the reference answer |
 | `correct`, `sampled_correct` | Inside the tolerance by the exact check, and by the run's own estimate |
 | `qiskit`, `qiskit_aer` | Library versions |
+| `round` | Which pass over the list of tolerances the window belongs to |
+| `evals_coarse`, `evals_fine` | Energy evaluations in each stage, over all attempts; the fine count includes the fresh estimate of each attempt. `shots_total` is two bases times (1,024 × `evals_coarse` + `shots_fine` × `evals_fine`) |
+| `seconds_coarse`, `seconds_fine` | Wall time spent inside those evaluations |
+| `energy_sampled_se_ha` | The error bar of `energy_sampled_ha`, from the counts of that one evaluation |
+| `window_temp_c`, `idle_temp_c` | Mean GPU temperature in the window and in its idle reading (own-process meter only) |
+| `power_field`, `window_watts_usage` | Which NVML reading `window_watts` was taken from, and the window's mean power by the usage reading |
 
 ---
 
@@ -318,7 +332,7 @@ The full rows are in [`results/results.csv`](results/results.csv). Rows where th
 
 ### Task 1 with drawn shots
 
-Backend: Aer statevector simulator on an NVIDIA RTX 4090 (rented pod), Qiskit 1.4.6, Aer 0.18.4. Meter: NVML board power via `nvidia-ml-py`; the host CPU is outside the container's view and is not included. Three windows of 30 runs, one per tolerance, 13 December 2026, from the command shown under [Run it yourself](#run-it-yourself).
+Backend: Aer statevector simulator on an NVIDIA RTX 4090 (rented pod), Qiskit 1.4.6, Aer 0.18.4. Meter: NVML board power via `nvidia-ml-py`; the host CPU is outside the container's view and is not included. Three windows of 30 runs, one per tolerance, 13 December 2026, with the meter thread inside the runner's process (repository revision `b18029f`).
 
 | Tolerance | Fine stage shots per basis | Runs | Correct by exact check | Correct by own sampled estimate | Median shots drawn | Median seconds | Window power (W) | Idle power (W) | J per correct result | J above idle per correct result |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -330,17 +344,31 @@ The windows lasted 66.7 s, 169.3 s and 388.2 s and hold 663, 1,089 and 1,160 met
 
 What these 90 rows show:
 
-* **The card's idle draw is nearly all of the energy.** The idle reading was 54.8 to 58.1 W and the windows ran at 56.0 to 61.3 W, so the task added 1.2 W, 2.0 W and 3.2 W. Between 95% and 98% of each window's joules would have been spent by the card doing nothing. Both columns are printed for that reason: the first is what the answer cost on this card, the second is what the task added to it.
+* **The card's idle draw is nearly all of the energy.** The idle reading was 54.8 to 58.1 W and the windows ran at 56.0 to 61.3 W, so the task added 1.2 W, 2.0 W and 3.2 W. Between 95% and 98% of each window's joules would have been spent by the card doing nothing. Both columns are printed for that reason: the first is what the answer cost on this card, the second is what the task added to it. Which one leads depends on the machine. This card was rented for the task alone, so its whole draw is what the answers cost, and the first column leads here. On a machine shared with other work, the figure above idle is the closer one.
 * **Energy grows far more slowly than shots.** From 5 mHa to 0.5 mHa the fine stage shots rise 100 times and the median shots drawn rise about 81 times. Joules per correct result rise 6.4 times, and joules above idle rise 15 times. A simulator samples a stored two qubit state, so a hundred times the shots does not cost a hundred times the energy. On hardware that pays for each shot in machine time, the shot column is the one to re-cost.
-* **The exact check passed all 90 runs. The run's own estimate passed 82.** In the other eight, the final angle was inside the tolerance, and the fresh estimate drawn at that angle landed outside it, at 1.05 to 1.81 times the tolerance. The shot rule holds the standard error of that estimate at about 0.61 of the tolerance at the ground state angle (`shot_standard_error`), and a normal spread of that width puts about one estimate in ten outside. Eight of 90 is in line with that. A machine too large to simulate would have only this second column, and would have to spend more shots on the final reading to trust it.
-* **The optimiser's reported minimum was below the true ground state in 87 of the 90 runs.** It reports its luckiest sample, as described under [Why two stages](#why-two-stages), which is why that number is recorded and never used to judge a run.
+* **The exact check passed all 90 runs. The run's own estimate passed 82.** In the other eight, the final angle was inside the tolerance, and the fresh estimate drawn at that angle landed outside it, at 1.05 to 1.81 times the tolerance. The shot rule holds the standard error of that estimate at about 0.61 of the tolerance at the ground state angle (`shot_standard_error`), and a normal spread of that width puts about one estimate in ten outside. Eight of 90 is in line with that. A machine too large to simulate would have only this second column, and would have to spend more shots on the final reading to trust it. The table below takes that view.
+* **The optimiser's reported minimum was below the true ground state in 87 of the 90 runs.** It reports the lowest of many noisy evaluations, and the lowest of many noisy readings is biased low, so this is expected. No state has an energy below the ground state, so a reported value under it looks better than is possible. It is a sign of noise and cannot be a result, which is why that number is recorded and never used to judge a run (see [Why two stages](#why-two-stages)).
 * **One run in 90 needed a second attempt.** It is in the 1.6 mHa window.
+
+Judged by the run's own estimate, the same rows read:
+
+| Tolerance | Runs | Accepted | J per accepted result | J above idle per accepted result |
+|---:|---:|---:|---:|---:|
+| 5 mHa | 30 | 27 | **138.50** | **3.04** |
+| 1.6 mHa | 30 | 28 | **351.42** | **11.92** |
+| 0.5 mHa | 30 | 27 | **881.33** | **45.80** |
+
+In a workflow with no exact reference the eight runs outside the tolerance would be rejected and run again, so this is the cost such a workflow would see: 7% to 11% above the cost per correct result. Every one of the eight had passed the exact check, so here a rejection is shot noise alone. An ansatz that is not exact for its problem brings the opposite error as well: a run accepted on its own estimate while its state is off. These rows hold the estimate without its error bar; rows from the current runner hold both.
+
+Where the run time goes: a least squares fit of run time against the number of energy evaluations and the number of shots drawn gives 89 ms per evaluation (standard error 5 ms) and 0.44 microseconds per shot (standard error 0.01 microseconds), with R² of 0.91. On that split the shots are about 4% of the run time at 5 mHa, 24% at 1.6 mHa and 75% at 0.5 mHa. The fit is rough. It puts the median run at 3.45 s, 4.11 s and 12.84 s where the runs it used took 2.10 s, 5.19 s and 12.70 s, so one cost per evaluation does not describe all three tolerances. These rows do not record evaluations, so the counts are worked back from the shot totals, and the fit uses 89 of the 90 runs: the run with a second attempt is left out because its total can be split two ways. Each of those runs made 28 to 44 evaluations. Rows from the current runner record the evaluations and the time inside them, which replaces the fit with a measurement.
+
+The counts, the joules per result and the fit in this section are rebuilt from the rows by `python epr/analyse_shots.py results/results_shots.csv`.
 
 Four things to hold against these rows:
 
-* The meter asks for a sample every 20 ms and delivered about 10, 6 and 3 samples per second in the three windows. The windows are long enough that each still holds several hundred samples.
-* The idle reading rose across the session, from 54.81 W to 56.15 W to 58.11 W, so each window is set against the idle reading taken just before it.
-* Of the 90 run times, 82 sit within 10 ms of a multiple of 0.1 s. The cause has not been traced. It bounds how finely the energy is shared between the runs of a window, and leaves the window totals untouched.
+* The meter asks for a sample every 20 ms and delivered about 10, 6 and 3 samples per second in the three windows. The windows are long enough that each still holds several hundred samples. The falling rate suggests the meter thread and the work were competing inside one Python process, which is why the current runner puts the meter in a process of its own.
+* The idle reading rose across the session, from 54.81 W to 56.15 W to 58.11 W, so each window is set against the idle reading taken just before it. With one window per tolerance, the drift still leans on the tolerances unequally, and the GPU temperature was not recorded. The current runner interleaves the tolerances and records the temperature.
+* Of the 90 run times, 82 sit within 10 ms of a multiple of 0.1 s. The cause has not been traced; a meter in its own process will show whether the meter thread was part of it. It bounds how finely the energy is shared between the runs of a window, and leaves the window totals untouched.
 * These rows come from a different rented pod than the `h2_vqe` rows above, with a different idle draw and a different way of metering, so the two sets of 4090 figures are not a like for like pair.
 
 The full rows are in [`results/results_shots.csv`](results/results_shots.csv).
@@ -379,17 +407,23 @@ python epr/run_h2.py 10 --device GPU
 **The shot-drawing runner**
 
 ```bash
-# Linux with an NVIDIA GPU: three windows of 30 runs, one per tolerance
-python epr/run_h2_shots.py --runs 30 --tolerance-mha 5 1.6 0.5 --device GPU
+# Linux with an NVIDIA GPU: six rounds over the three tolerances, five runs per window, meter in its own process
+python epr/run_h2_shots.py --runs 5 --rounds 6 --tolerance-mha 5 1.6 0.5 --device GPU
+
+# the method of the first rows: one window of 30 runs per tolerance, meter thread inside the runner
+python epr/run_h2_shots.py --runs 30 --tolerance-mha 5 1.6 0.5 --device GPU --meter in-process
 
 # macOS, Apple silicon
 sudo .venv/bin/python epr/run_h2_shots.py --runs 30 --tolerance-mha 5 1.6 0.5
 
 # any machine, no meter: checks the task and writes nothing
 python epr/run_h2_shots.py --runs 3 --dry-run
+
+# rebuild the quoted figures from a results file
+python epr/analyse_shots.py results/results_shots.csv
 ```
 
-It prints one line per window and appends one row per run to `results/results_shots.csv`.
+It prints one line per window, and with `--rounds` one line per tolerance at the end, and appends one row per run to `results/results_shots_v2.csv`. The readings of the own-process meter go to a file under `results/meter_logs/`.
 
 Each run prints one line and appends one row:
 
